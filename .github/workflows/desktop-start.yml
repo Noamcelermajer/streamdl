@@ -1,0 +1,54 @@
+# How long the app takes to start: two builds, by turns on the same computer.
+name: Desktop start
+on:
+  push:
+    branches: ["desktop-small"]
+    paths: [".github/workflows/desktop-start.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  start:
+    if: ${{ !github.event.deleted }}
+    strategy:
+      matrix:
+        computer: [1, 2, 3]
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52052184308 -n StreamDL-windows-x64 -D "$RUNNER_TEMP/before"
+          gh run download 52078754719 -n StreamDL-windows-x64 -D "$RUNNER_TEMP/after"
+          for b in before after; do mkdir "$RUNNER_TEMP/$b/app"; 7z x -y -bd -o"$RUNNER_TEMP/$b/app" "$RUNNER_TEMP/$b/"*.zip > /dev/null; done
+          cat > android/desktop/packaging/turns.py <<'P'
+          import os, re, statistics, sys, time
+          from pathlib import Path
+          from machine import memory, start, stop
+          temp = Path(os.environ["RUNNER_TEMP"])
+          times, memories = {"before": [], "after": []}, {"before": [], "after": []}
+          for turn in range(17):
+              for build in (("before", "after"), ("after", "before"))[turn % 2]:
+                  log = temp / f"{build}-{turn}.txt"
+                  start(next((temp / build / "app").rglob("StreamDL.exe")), log, f"-Dstreamdl.times=true -Dstreamdl.fake=true -Dstreamdl.home={temp / build / 'home'}")
+                  for _ in range(60):
+                      time.sleep(0.25)
+                      found = re.search(r"TIME window (\d+)", log.read_text(errors="replace"))
+                      if found:
+                          break
+                  time.sleep(4)
+                  used = memory()
+                  stop()
+                  time.sleep(1)
+                  if turn >= 2:  # (The first two of each only warm the computer up.)
+                      times[build].append(int(found[1]))
+                      memories[build].append(int(used.split()[0]))
+          for build in times:
+              print(f"RESULT {build}: window median {statistics.median(times[build])} ms {sorted(times[build])}, memory median {statistics.median(memories[build])} MB")
+          P
+          python android/desktop/packaging/turns.py windows-x64
